@@ -15,7 +15,7 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
-from django.urls import path
+from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -48,6 +48,9 @@ urlpatterns = [
     # an existing uom_email account
     path('api/auth/google/', GoogleAuthView.as_view(), name='google_auth'),
     path('api/auth/google/link/', GoogleLinkView.as_view(), name='google_link'),
+
+    # Core Master Data APIs (departments, degree-programs, batches, halls, modules, lecturers, etc.)
+    path('api/academics/', include('academics.urls')),
 
     # AI assistant — answers questions using real Lectra data as context (RAG)
     path('api/ai/chat/', AssistantChatView.as_view(), name='assistant_chat'),

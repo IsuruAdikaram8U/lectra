@@ -1,15 +1,196 @@
-from django.shortcuts import render
-
+from django.conf import settings
 from google import genai
 from google.genai import types
-from rest_framework import status
+from rest_framework import status, viewsets
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import IsAuthenticatedAnyRole
-from django.conf import settings
+from accounts.permissions import IsAdmin, IsAdminOrHOD, IsAuthenticatedAnyRole
 
-from .models import Lecturer
+from .models import (
+    Batch,
+    DegreeProgram,
+    Department,
+    Hall,
+    Lecturer,
+    LecturerAvailability,
+    Module,
+    StudentGroup,
+)
+from .serializers import (
+    BatchSerializer,
+    DegreeProgramSerializer,
+    DepartmentSerializer,
+    HallSerializer,
+    LecturerAvailabilitySerializer,
+    LecturerSerializer,
+    ModuleSerializer,
+    StudentGroupSerializer,
+)
+
+
+class TenantScopedModelViewSet(viewsets.ModelViewSet):
+    """
+    Base ViewSet enforcing multi-tenant isolation and role-based write access:
+      - Read (GET): any authenticated user within the same tenant.
+      - Write (POST/PUT/PATCH/DELETE): restricted by `write_permission_classes`.
+    """
+
+    write_permission_classes = [IsAdmin]
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [IsAuthenticatedAnyRole()]
+        return [perm() for perm in self.write_permission_classes]
+
+    def get_queryset(self):
+        tenant = getattr(self.request.user, "tenant", None)
+        if tenant is None:
+            return self.queryset.none()
+        return self.queryset.filter(tenant=tenant)
+
+    def perform_create(self, serializer):
+        tenant = getattr(self.request.user, "tenant", None)
+        if tenant is None:
+            raise ValidationError("Your account is not assigned to a faculty/tenant.")
+        serializer.save(tenant=tenant)
+
+
+class DepartmentViewSet(TenantScopedModelViewSet):
+    queryset = Department.objects.all().order_by("code")
+    serializer_class = DepartmentSerializer
+    write_permission_classes = [IsAdmin]
+
+
+class DegreeProgramViewSet(TenantScopedModelViewSet):
+    queryset = DegreeProgram.objects.select_related("department").order_by("code")
+    serializer_class = DegreeProgramSerializer
+    write_permission_classes = [IsAdmin]
+
+
+class BatchViewSet(TenantScopedModelViewSet):
+    queryset = Batch.objects.prefetch_related("degree_enrollments__degree_program").order_by("name")
+    serializer_class = BatchSerializer
+    write_permission_classes = [IsAdmin]
+
+
+class HallViewSet(TenantScopedModelViewSet):
+    queryset = Hall.objects.all().order_by("code")
+    serializer_class = HallSerializer
+    write_permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        hall_type = self.request.query_params.get("hall_type")
+        min_capacity = self.request.query_params.get("min_capacity")
+        if hall_type:
+            qs = qs.filter(hall_type=hall_type)
+        if min_capacity and min_capacity.isdigit():
+            qs = qs.filter(usable_capacity__gte=int(min_capacity))
+        return qs
+
+
+class ModuleViewSet(TenantScopedModelViewSet):
+    queryset = (
+        Module.objects
+        .select_related("department")
+        .prefetch_related("degree_mappings__degree_program", "module_lecturers__lecturer")
+        .order_by("semester", "code")
+    )
+    serializer_class = ModuleSerializer
+    write_permission_classes = [IsAdminOrHOD]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        department = self.request.query_params.get("department")
+        semester = self.request.query_params.get("semester")
+        degree = self.request.query_params.get("degree")
+        is_practical = self.request.query_params.get("is_practical")
+
+        if department:
+            qs = qs.filter(department__code__iexact=department)
+        if semester and semester.isdigit():
+            qs = qs.filter(semester=int(semester))
+        if degree:
+            qs = qs.filter(degree_mappings__degree_program__code__iexact=degree).distinct()
+        if is_practical in ("true", "false"):
+            qs = qs.filter(is_practical=(is_practical == "true"))
+        return qs
+
+
+class LecturerViewSet(TenantScopedModelViewSet):
+    queryset = Lecturer.objects.select_related("department", "user").order_by("name")
+    serializer_class = LecturerSerializer
+    write_permission_classes = [IsAdminOrHOD]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        department = self.request.query_params.get("department")
+        if department:
+            qs = qs.filter(department__code__iexact=department)
+        return qs
+
+
+class LecturerAvailabilityViewSet(viewsets.ModelViewSet):
+    """
+    Scoped via `lecturer__tenant` since LecturerAvailability has no direct tenant FK.
+    - Read: any authenticated user in the tenant.
+    - Write: ADMIN/HOD for any lecturer in their tenant, OR a LECTURER for their own profile only.
+    """
+
+    queryset = LecturerAvailability.objects.select_related("lecturer", "lecturer__department").order_by(
+        "lecturer__name", "day_of_week", "start_time"
+    )
+    serializer_class = LecturerAvailabilitySerializer
+    permission_classes = [IsAuthenticatedAnyRole]
+
+    def get_queryset(self):
+        tenant = getattr(self.request.user, "tenant", None)
+        if tenant is None:
+            return self.queryset.none()
+
+        qs = self.queryset.filter(lecturer__tenant=tenant)
+        lecturer_id = self.request.query_params.get("lecturer")
+        day_of_week = self.request.query_params.get("day_of_week")
+        is_available = self.request.query_params.get("is_available")
+
+        if lecturer_id and lecturer_id.isdigit():
+            qs = qs.filter(lecturer_id=int(lecturer_id))
+        if day_of_week:
+            qs = qs.filter(day_of_week=day_of_week.upper())
+        if is_available in ("true", "false"):
+            qs = qs.filter(is_available=(is_available == "true"))
+        return qs
+
+    def _assert_can_modify(self, lecturer):
+        user = self.request.user
+        if user.role in ("ADMIN", "HOD"):
+            return
+        if user.role == "LECTURER" and lecturer.user_id == user.id:
+            return
+        raise PermissionDenied("You can only modify your own lecturer availability.")
+
+    def perform_create(self, serializer):
+        self._assert_can_modify(serializer.validated_data["lecturer"])
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._assert_can_modify(serializer.instance.lecturer)
+        if "lecturer" in serializer.validated_data:
+            self._assert_can_modify(serializer.validated_data["lecturer"])
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._assert_can_modify(instance.lecturer)
+        instance.delete()
+
+
+class StudentGroupViewSet(TenantScopedModelViewSet):
+    queryset = StudentGroup.objects.prefetch_related("batch_mappings__batch").order_by("name")
+    serializer_class = StudentGroupSerializer
+    write_permission_classes = [IsAdmin]
+
 
 class AssistantChatView(APIView):
     # Requires login (any role) — an AI endpoint with zero auth is an open
