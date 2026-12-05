@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'django.contrib.postgres',
     'corsheaders',
     'rest_framework',
+    'drf_spectacular',
     'accounts',
     'academics',
     'scheduling',
@@ -76,6 +77,7 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
 }
 
 SIMPLE_JWT = {
@@ -191,3 +193,8 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # code off your own terminal output when testing registration.
 EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Lectra API',
+    'DESCRIPTION': 'Smart Academic Timetable Management System API',
+    'VERSION': '1.0.0',
+}

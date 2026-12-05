@@ -16,6 +16,7 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from accounts.views import (
@@ -50,4 +51,8 @@ urlpatterns = [
 
     # AI assistant — answers questions using real Lectra data as context (RAG)
     path('api/ai/chat/', AssistantChatView.as_view(), name='assistant_chat'),
+
+    # OpenAPI schema & Swagger UI documentation
+    path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
+    path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
 ]
