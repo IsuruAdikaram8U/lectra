@@ -1,8 +1,11 @@
 from django.conf import settings
+from django.db.models import Q
+from django.utils import timezone
 from google import genai
 from google.genai import types
 from rest_framework import status, viewsets
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -16,6 +19,7 @@ from .models import (
     Lecturer,
     LecturerAvailability,
     Module,
+    Notice,
     StudentGroup,
 )
 from .serializers import (
@@ -26,6 +30,7 @@ from .serializers import (
     LecturerAvailabilitySerializer,
     LecturerSerializer,
     ModuleSerializer,
+    NoticeSerializer,
     StudentGroupSerializer,
 )
 
@@ -190,6 +195,65 @@ class StudentGroupViewSet(TenantScopedModelViewSet):
     queryset = StudentGroup.objects.prefetch_related("batch_mappings__batch").order_by("name")
     serializer_class = StudentGroupSerializer
     write_permission_classes = [IsAdmin]
+
+
+class NoticeViewSet(TenantScopedModelViewSet):
+    """
+    Notices & PDF Resources API:
+      - Admin / HOD: create, upload PDF attachments, edit, and view all tenant notices.
+      - Students / Lecturers: read-only access strictly filtered by active status,
+        expiry, target_roles, and (for students with a profile) target_batches & target_degrees.
+    """
+
+    queryset = (
+        Notice.objects
+        .select_related("created_by")
+        .prefetch_related("target_batches", "target_degrees")
+        .order_by("-published_at")
+    )
+    serializer_class = NoticeSerializer
+    write_permission_classes = [IsAdminOrHOD]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        now = timezone.now()
+
+        if user.role in ("ADMIN", "HOD"):
+            active_only = self.request.query_params.get("active_only")
+            if active_only == "true":
+                qs = qs.filter(is_active=True).filter(
+                    Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+                )
+            return qs
+
+        # Students & Lecturers only see active, non-expired notices targeted to their role
+        qs = (
+            qs.filter(is_active=True)
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            .filter(Q(target_roles=[]) | Q(target_roles__contains=[user.role]))
+        )
+
+        if user.role == "STUDENT":
+            profile = getattr(user, "student_profile", None)
+            if profile is not None:
+                qs = qs.filter(
+                    Q(target_batches__isnull=True) | Q(target_batches=profile.batch)
+                ).filter(
+                    Q(target_degrees__isnull=True) | Q(target_degrees=profile.degree_program)
+                )
+            else:
+                # Students without a profile only see broadcast notices (no batch/degree restriction)
+                qs = qs.filter(target_batches__isnull=True, target_degrees__isnull=True)
+
+        return qs.distinct()
+
+    def perform_create(self, serializer):
+        tenant = getattr(self.request.user, "tenant", None)
+        if tenant is None:
+            raise ValidationError("Your account is not assigned to a faculty/tenant.")
+        serializer.save(tenant=tenant, created_by=self.request.user)
 
 
 class AssistantChatView(APIView):

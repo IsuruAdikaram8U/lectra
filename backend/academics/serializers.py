@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from accounts.models import User
+
 from .models import (
     Batch,
     BatchDegreeEnrollment,
@@ -10,6 +12,7 @@ from .models import (
     Lecturer,
     LecturerAvailability,
     Module,
+    Notice,
     StudentGroup,
 )
 
@@ -195,3 +198,82 @@ class StudentGroupSerializer(serializers.ModelSerializer):
     class Meta:
         model = StudentGroup
         fields = ["id", "name", "total_students", "batch_mappings"]
+
+
+MAX_NOTICE_PDF_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+class NoticeSerializer(TenantValidationMixin, serializers.ModelSerializer):
+    created_by_name = serializers.CharField(source="created_by.username", read_only=True)
+    target_batch_names = serializers.SerializerMethodField()
+    target_degree_codes = serializers.SerializerMethodField()
+    chunk_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notice
+        fields = [
+            "id",
+            "title",
+            "content",
+            "attachment",
+            "target_roles",
+            "target_batches",
+            "target_batch_names",
+            "target_degrees",
+            "target_degree_codes",
+            "created_by",
+            "created_by_name",
+            "published_at",
+            "expires_at",
+            "is_active",
+            "chunk_count",
+        ]
+        read_only_fields = ["created_by", "published_at"]
+
+    def get_target_batch_names(self, obj) -> list[str]:
+        return [b.name for b in obj.target_batches.all()]
+
+    def get_target_degree_codes(self, obj) -> list[str]:
+        return [d.code for d in obj.target_degrees.all()]
+
+    def get_chunk_count(self, obj) -> int:
+        return obj.chunks.count()
+
+    def validate_attachment(self, value):
+        if value is None:
+            return value
+        if not value.name.lower().endswith(".pdf"):
+            raise serializers.ValidationError("Only PDF attachments (.pdf) are allowed.")
+        if value.size > MAX_NOTICE_PDF_BYTES:
+            raise serializers.ValidationError("PDF attachment size cannot exceed 10 MB.")
+        return value
+
+    def validate_target_roles(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError("target_roles must be a list of role strings.")
+        valid_roles = set(User.Role.values)
+        invalid = [role for role in value if role not in valid_roles]
+        if invalid:
+            raise serializers.ValidationError(
+                f"Invalid roles: {invalid}. Valid choices are: {sorted(valid_roles)}."
+            )
+        return value
+
+    def validate_target_batches(self, value):
+        for batch in value:
+            self._validate_same_tenant(batch, "target_batches")
+        return value
+
+    def validate_target_degrees(self, value):
+        for degree in value:
+            self._validate_same_tenant(degree, "target_degrees")
+        return value
+
+    def validate(self, attrs):
+        content = attrs.get("content", getattr(self.instance, "content", ""))
+        attachment = attrs.get("attachment", getattr(self.instance, "attachment", None))
+        if not (content and content.strip()) and not attachment:
+            raise serializers.ValidationError(
+                "Either notice content text or a PDF attachment is required."
+            )
+        return attrs

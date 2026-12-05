@@ -8,6 +8,7 @@ from .views import (
     LecturerAvailabilityViewSet,
     LecturerViewSet,
     ModuleViewSet,
+    NoticeViewSet,
     StudentGroupViewSet,
 )
 
@@ -20,5 +21,6 @@ router.register("modules", ModuleViewSet, basename="module")
 router.register("lecturers", LecturerViewSet, basename="lecturer")
 router.register("lecturer-availabilities", LecturerAvailabilityViewSet, basename="lecturer-availability")
 router.register("student-groups", StudentGroupViewSet, basename="student-group")
+router.register("notices", NoticeViewSet, basename="notice")
 
 urlpatterns = router.urls
