@@ -54,6 +54,9 @@ urlpatterns = [
     # Core Master Data APIs (departments, degree-programs, batches, halls, modules, lecturers, etc.)
     path('api/academics/', include('academics.urls')),
 
+    # Scheduling & Clash Detection APIs (timetables, entries, check-clashes, free-halls)
+    path('api/scheduling/', include('scheduling.urls')),
+
     # AI assistant — answers questions using real Lectra data as context (RAG)
     path('api/ai/chat/', AssistantChatView.as_view(), name='assistant_chat'),
 
